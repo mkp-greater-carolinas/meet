@@ -275,6 +275,22 @@ function dayShort(s) { return parseDay(s).toLocaleDateString('en-US', { weekday:
 function dayNum(s) { return parseDay(s).toLocaleDateString('en-US', { month:'short', day:'numeric' }); }
 function dayLong(s) { return parseDay(s).toLocaleDateString('en-US', { weekday:'short', month:'short', day:'numeric' }); }
 function optText(start, span) { return span > 1 ? dayLong(start) + ' – ' + dayLong(addDays(start, span - 1)) : dayLong(start); }
+// An option's time, if it has one: "7:00 pm – 9:00 pm Eastern" (or "starts 7:00 pm, ends 4:00 pm Sun" for
+// multi-day), plus the visitor's own time in brackets when they're in a different zone.
+function optTime(i) {
+  const p = S.p, t = (p.times || [])[i];
+  if (!t || t.s == null) return '';
+  const first = p.days[i], last = addDays(first, p.length - 1);
+  let org = p.length > 1 ? 'starts ' + clock(t.s) + (t.e != null ? ', ends ' + clock(t.e) + ' ' + dayShort(last) : '')
+                         : clock(t.s) + (t.e != null ? ' – ' + clock(t.e) : '');
+  org += ' ' + zoneName(p.tz);
+  if (p.tz !== VTZ) {
+    const a = wallMs(first, t.s, p.tz), b = t.e != null ? wallMs(last, t.e, p.tz) : null;
+    org += ' (' + fmtT(a) + (b ? ' – ' + fmtT(b) : '') + ' your time)';
+  }
+  return org;
+}
+function optLabel(i) { const t = optTime(i); return optText(S.p.days[i], S.p.length) + (t ? ' · ' + t : ''); }
 function clock(m) { m = m % 1440; const h = Math.floor(m / 60), h12 = ((h + 11) % 12) + 1; return h12 + ':' + String(m % 60).padStart(2, '0') + (h < 12 ? ' am' : ' pm'); }
 function lengthWords(m) { return m % 60 ? m + '-minute' : (m / 60) + '-hour'; }
 
@@ -329,7 +345,7 @@ function drawCal(box, month, isOn, isSpan, onTap, onMonth, footer) {
 }
 
 // ===================== Create a poll =====================
-const C = { kind:'call', mode:'row', start:'', count:5, picked:[], month:null, span:3, options:[], tz:VTZ };
+const C = { kind:'call', mode:'row', start:'', count:5, picked:[], month:null, span:3, options:[], tz:VTZ, times:{} };
 
 function renderCreate() {
   setKind(C.kind);
@@ -427,6 +443,12 @@ function drawDays() {
 }
 function rowDays() { const out = []; for (let i = 0; i < C.count; i++) out.push(addDays(C.start, i)); return out; }
 
+// Start/end time choices every 15 minutes, with "—" for no time.
+function timeOptions(sel) {
+  let h = '<option value="">—</option>';
+  for (let m = 0; m < 1440; m += 15) h += '<option value="' + m + '"' + (m === sel ? ' selected' : '') + '>' + clock(m) + '</option>';
+  return h;
+}
 // Training options: each tapped day starts an option that runs C.span days.
 function drawOptions() {
   const box = $('cOpts');
@@ -434,12 +456,27 @@ function drawOptions() {
   drawCal(box, C.month, k => C.options.indexOf(k) !== -1, covered,
     k => { const i = C.options.indexOf(k); if (i !== -1) C.options.splice(i, 1); else if (C.options.length < MAX_OPTIONS) C.options.push(k); C.options.sort(); drawOptions(); },
     step => { C.month = new Date(C.month.getFullYear(), C.month.getMonth() + step, 1); drawOptions(); },
-    '<div class="opts">' + (C.options.length ? '<ul>' + C.options.map((o, i) =>
-      '<li><span><b>Option ' + (i + 1) + ':</b> ' + optText(o, C.span) + '</span>' +
-      '<button type="button" class="btn small ghost" data-rm="' + o + '" aria-label="Remove option ' + (i + 1) + '">Remove</button></li>').join('') + '</ul>'
+    '<div class="opts">' + (C.options.length ? '<ul>' + C.options.map((o, i) => {
+      const t = C.times[o] || {};
+      return '<li style="display:block"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
+        '<span><b>Option ' + (i + 1) + ':</b> ' + optText(o, C.span) + '</span>' +
+        '<button type="button" class="btn small ghost" data-rm="' + o + '" aria-label="Remove option ' + (i + 1) + '">Remove</button></div>' +
+        '<div class="two" style="margin-top:6px"><div><label class="f" for="ts' + i + '">Starts' + (C.span > 1 ? ' (first day)' : '') + '</label>' +
+          '<select id="ts' + i + '" data-t="s" data-o="' + o + '">' + timeOptions(t.s) + '</select></div>' +
+        '<div><label class="f" for="te' + i + '">Ends' + (C.span > 1 ? ' (last day)' : '') + '</label>' +
+          '<select id="te' + i + '" data-t="e" data-o="' + o + '">' + timeOptions(t.e) + '</select></div></div></li>';
+    }).join('') + '</ul>' +
+      '<label class="f" for="cTzD">Times are in</label><select id="cTzD">' + zoneOptions(C.tz) + '</select>' +
+      '<div class="hint" style="margin-top:6px">Times are optional. Leave them blank for all-day dates. Guests in other time zones also see their own time.</div>'
       : '<div class="hint" style="margin-top:8px">No options yet. Tap a start day above.</div>') +
     '<div class="hint" style="margin-top:6px">' + C.options.length + ' of ' + MAX_OPTIONS + ' options.</div></div>');
-  box.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { C.options.splice(C.options.indexOf(b.dataset.rm), 1); drawOptions(); });
+  box.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { C.options.splice(C.options.indexOf(b.dataset.rm), 1); delete C.times[b.dataset.rm]; drawOptions(); });
+  // Remember each option's times as they're picked (kept when the calendar redraws).
+  box.querySelectorAll('select[data-o]').forEach(sel => sel.onchange = () => {
+    const t = C.times[sel.dataset.o] = C.times[sel.dataset.o] || {};
+    t[sel.dataset.t] = sel.value === '' ? null : Number(sel.value);
+  });
+  if ($('cTzD')) $('cTzD').onchange = () => C.tz = $('cTzD').value;
 }
 
 function submitCreate() {
@@ -452,8 +489,11 @@ function submitCreate() {
     if (f.end <= f.start) return err('The latest time needs to be after the earliest time.');
     if (!f.days.length) return err('Please pick at least one day.');
   } else {
-    Object.assign(f, { days:C.options.slice(), span:C.span, tz:VTZ });
+    const times = {}; C.options.forEach(o => { if (C.times[o]) times[o] = C.times[o]; });
+    Object.assign(f, { days:C.options.slice(), span:C.span, tz:C.tz, times:times });
     if (!f.days.length) return err('Please tap the first day of at least one date option.');
+    const bad = C.span === 1 && C.options.find(o => { const t = C.times[o]; return t && t.s != null && t.e != null && t.e <= t.s; });
+    if (bad) return err('The end time for ' + dayLong(bad) + ' needs to be after its start time.');
   }
   if (!f.organizer.trim()) return err('Please add your name.');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email.trim())) return err('Please add a valid email so we can send you your links.');
@@ -564,8 +604,16 @@ function finalCard() {
   if (isDays()) {
     const yr = s0 => parseDay(s0).toLocaleDateString('en-US', { weekday:'short', month:'short', day:'numeric', year:'numeric' });
     when = p.length > 1 ? yr(p.days[f.d]) + ' – ' + yr(addDays(p.days[f.d], p.length - 1)) : yr(p.days[f.d]);
-    const s = p.days[f.d].replace(/-/g, ''), e = addDays(p.days[f.d], p.length).replace(/-/g, '');
-    link = 'https://calendar.google.com/calendar/render?action=TEMPLATE&text=' + encodeURIComponent(p.title) + '&dates=' + s + '/' + e;
+    const t = (p.times || [])[f.d];
+    let dates = p.days[f.d].replace(/-/g, '') + '/' + addDays(p.days[f.d], p.length).replace(/-/g, '');   // all day
+    if (t && t.s != null) {
+      when += ', ' + optTime(f.d);
+      const stamp = ms => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+      const a = wallMs(p.days[f.d], t.s, p.tz);
+      const b = t.e != null ? wallMs(addDays(p.days[f.d], p.length - 1), t.e, p.tz) : a + 3600000;   // no end: 1 hour
+      dates = stamp(a) + '/' + stamp(b);
+    }
+    link = 'https://calendar.google.com/calendar/render?action=TEMPLATE&text=' + encodeURIComponent(p.title) + '&dates=' + dates;
   } else {
     const a = slotMs(f.d, f.s), b = a + p.length * 60000;
     const stamp = ms => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
@@ -577,7 +625,7 @@ function finalCard() {
   S.finalText = p.title + ': ' + when;     // what "Copy date & time" puts on the clipboard
   return '<div class="card final"><div class="hint" style="color:#d6dae0">' + (isDays() ? 'Training dates chosen' : 'Meeting time chosen') + '</div>' +
     '<div class="head" style="font-size:calc(20px * var(--fs));font-weight:700;margin:4px 0 8px">' + esc(when) + '</div>' +
-    '<button type="button" class="btn small ghost" id="finalCopy" style="margin-bottom:8px">📋 Copy ' + (isDays() ? 'dates' : 'date &amp; time') + '</button><br>' +
+    '<button type="button" class="btn small ghost" id="finalCopy" style="margin-bottom:8px">📋 Copy ' + (isDays() && !((p.times || [])[f.d] || {}).s && ((p.times || [])[f.d] || {}).s !== 0 ? 'dates' : 'date &amp; time') + '</button><br>' +
     '<a href="' + esc(link) + '" target="_blank" rel="noopener" class="tap">Add to Google Calendar</a>' +
     (p.isAdmin ? ' &nbsp;·&nbsp; <a href="#" class="tap" id="unfinal">Undo</a>' : '') + '</div>';
 }
@@ -607,7 +655,7 @@ function renderMine() {
     body = '<div class="rows" id="rows">' + p.days.map((d, i) => {
       const on = S.mine[i] === 1;
       return '<button type="button" class="row opt' + (on ? ' on' : '') + '" data-i="' + i + '" aria-pressed="' + on + '" aria-label="' + esc(slotSpeech(i, on)) + '"' + (locked ? ' disabled' : '') + '>' +
-        '<span class="t">' + optText(d, p.length) + '</span><span class="v">' + (on ? '✓ I can make it' : 'Tap if you can') + '</span></button>';
+        '<span class="t">' + esc(optLabel(i)) + '</span><span class="v">' + (on ? '✓ I can make it' : 'Tap if you can') + '</span></button>';
     }).join('') + '</div>';
   } else {
     const n = N(), base = S.day * n;
@@ -649,7 +697,7 @@ function renderMine() {
 
 // What a time slot or date option says to screen readers and read-aloud, e.g. "Mon, Nov 23, 9:00 am, free".
 function slotSpeech(k, on) {
-  if (isDays()) return optText(S.p.days[k], S.p.length) + (on ? ', I can make it' : ', not marked');
+  if (isDays()) return optLabel(k) + (on ? ', I can make it' : ', not marked');
   const n = N(), d = Math.floor(k / n), i = k % n;
   return fmtDayMs(slotMs(d, i)) + ', ' + fmtT(slotMs(d, i)) + (on ? ', free' : ', not marked');
 }
@@ -744,7 +792,7 @@ function renderGroupDays(pane) {
   p.days.forEach((d, i) => {
     const yes = counts[i], sel = S.sel === i;
     h += '<button type="button" class="row opt' + (sel ? ' sel' : '') + '" data-i="' + i + '" style="flex-wrap:wrap">' +
-      '<span class="t" style="flex-basis:100%">' + optText(d, p.length) + (yes.length && yes.length === most ? ' <span class="pill">' + (yes.length === total ? 'Everyone' : 'Most') + '</span>' : '') + '</span>' +
+      '<span class="t" style="flex-basis:100%">' + esc(optLabel(i)) + (yes.length && yes.length === most ? ' <span class="pill">' + (yes.length === total ? 'Everyone' : 'Most') + '</span>' : '') + '</span>' +
       '<span class="bar" aria-hidden="true"><i style="width:' + (100 * yes.length / total) + '%"></i></span><span class="n">' + yes.length + '/' + total + '</span>' +
       '<span class="sr">, ' + yes.length + ' of ' + total + ' can make it</span></button>';
     if (sel) {
