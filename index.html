@@ -219,7 +219,7 @@
 <div class="sr" id="sr" aria-live="polite" role="status"></div>
 <main id="app"><div class="center">Loading…</div></main>
 <div class="bar-foot" id="foot"><div class="in"><div class="msg" id="footMsg"></div>
-  <button class="btn" id="saveBtn" type="button">Send my times</button></div></div>
+  <button class="btn" id="saveBtn" type="button">Submit my times</button></div></div>
 
 <script>
 // ▼▼▼ Paste the Apps Script web app address here (Deploy → Manage deployments → the URL ending in /exec)
@@ -355,7 +355,10 @@ function renderCreate() {
   if (!C.start) C.start = ymd(t);
   if (!C.month) C.month = new Date(t.getFullYear(), t.getMonth(), 1);
   const me = store.get('mkp-me') || {};
+  // A three-step track, one thing to do per screen: 1) set the window, 2) mark your own times, 3) send the guest link.
   $('app').innerHTML =
+    '<div class="card note"><b>Step 1 of 3: Set the window.</b> Pick the days and hours (or training dates) you <i>could</i> meet. Make it wide. ' +
+      'Next, you\'ll mark your own times inside it, just like everyone else.</div>' +
     '<div class="card"><h2>What\'s it for?</h2>' +
       '<label class="f" for="cTitle">Meeting name</label><input type="text" id="cTitle" maxlength="120" placeholder="I-group leaders call">' +
       '<label class="f">Kind of meeting</label><div class="seg" id="cKind">' +
@@ -368,7 +371,7 @@ function renderCreate() {
       '<label class="f" for="cEmail">Your email</label><input type="email" id="cEmail" maxlength="120" autocomplete="email" value="' + esc(me.email || '') + '">' +
       '<div class="hint" style="margin-top:6px">We\'ll email you the links, and let you know the first time each person answers.</div>' +
     '</div>' +
-    '<button class="btn wide" type="button" id="cGo">Create poll</button><div class="err" id="cErr" role="alert"></div>' +
+    '<button class="btn wide" type="button" id="cGo">Next: mark my times →</button><div class="err" id="cErr" role="alert"></div>' +
     '<div class="card" style="margin-top:20px"><h2>Lost your links?</h2>' +
       '<div class="hint">Type the email you used and we\'ll send you the links to every poll you\'ve made.</div>' +
       '<label class="f" for="fEmail">Your email</label><input type="email" id="fEmail" maxlength="120" autocomplete="email" value="' + esc(me.email || '') + '">' +
@@ -398,14 +401,14 @@ function drawWhen() {
         '<div class="seg" id="cMode"><button type="button" data-m="row" aria-pressed="' + (C.mode === 'row') + '">Days in a row</button>' +
         '<button type="button" data-m="pick" aria-pressed="' + (C.mode === 'pick') + '">Pick days</button></div>' +
         '<div id="cDays"></div></div>' +
-      '<div class="card"><h2>What hours?</h2>' +
+      '<div class="card"><h2>What hours could work?</h2>' +
         '<div class="two"><div><label class="f" for="cStart">Earliest</label><select id="cStart">' + times.slice(0, -1).map(m => opt(m, 540)).join('') + '</select></div>' +
         '<div><label class="f" for="cEnd">Latest</label><select id="cEnd">' + times.slice(1).map(m => opt(m, 1260)).join('') + '</select></div></div>' +
         '<div class="two"><div><label class="f" for="cLen">Meeting length</label><select id="cLen">' +
           [[15,'15 minutes'],[30,'30 minutes'],[45,'45 minutes'],[60,'1 hour'],[90,'1½ hours'],[120,'2 hours'],[180,'3 hours']]
             .map(x => '<option value="' + x[0] + '"' + (x[0] === 60 ? ' selected' : '') + '>' + x[1] + '</option>').join('') + '</select></div>' +
         '<div><label class="f" for="cTz">Your time zone</label><select id="cTz">' + zoneOptions(C.tz) + '</select></div></div>' +
-        '<div class="hint" style="margin-top:6px">These hours are in your time zone. Everyone else sees them in theirs.</div>' +
+        '<div class="hint" style="margin-top:6px">This is the window everyone picks from, so make it wide. It\'s in your time zone; everyone else sees it in theirs.</div>' +
       '</div>';
     $('cTz').onchange = () => C.tz = $('cTz').value;
     $('cMode').onclick = e => { const b = e.target.closest('button'); if (!b) return;
@@ -500,23 +503,31 @@ function submitCreate() {
   $('cGo').disabled = true; $('cGo').classList.add('working'); $('cGo').textContent = 'Creating…'; err('');
   store.set('mkp-me', { name:f.organizer.trim(), email:f.email.trim().toLowerCase() });
   call('createPoll', [f], r => {
+    // Straight to step 2: the organizer marks his own times before he gets the guest link.
+    S.setup = { id:r.id, admin:r.admin };
     setHash(r.id + '-' + r.admin);
-    showCreated(r, f.title); focusTitle(); announce('Your poll is ready. The guest link is below.');
-  }, msg => { $('cGo').disabled = false; $('cGo').classList.remove('working'); $('cGo').textContent = 'Create poll'; err(msg); });
+    openPoll(r.id, r.admin);
+  }, msg => { $('cGo').disabled = false; $('cGo').classList.remove('working'); $('cGo').textContent = 'Next: mark my times →'; err(msg); });
 }
 
-function showCreated(r, title) {
-  const share = APP_URL + '#' + r.id, admin = share + '-' + r.admin;
-  $('title').textContent = title; $('sub').textContent = 'Your poll is ready. We\'ve emailed you both links.';
+// Step 3 of 3, shown right after the organizer sends his own times: now (and only now) the guest link.
+function showSetupDone() {
+  const id = S.setup.id, admin = S.setup.admin, share = APP_URL + '#' + id, priv = share + '-' + admin;
+  $('foot').style.display = 'none';
+  $('sub').textContent = 'Your times are in. One last step.';
   $('app').innerHTML =
-    '<div class="card"><h2>✉️ Guest link: send this one</h2><div class="hint" style="margin-bottom:8px">Send it to everyone you\'re inviting, by email, text or WhatsApp.</div>' +
-      '<div class="link"><code>' + esc(share) + '</code><button class="btn small" type="button" id="cp1">Copy</button></div></div>' +
-    '<div class="card"><h2>🔒 Your private link: don\'t send</h2><div class="hint" style="margin-bottom:8px">Just for you (or a co-organizer). It shows everyone\'s emails and lets you choose the final date or time. It\'s in your email too.</div>' +
-      '<div class="link"><code>' + esc(admin) + '</code><button class="btn small ghost" type="button" id="cp2">Copy</button></div></div>' +
-    '<button class="btn wide" type="button" id="goPoll">Add my own answer</button>';
+    '<div class="card note" role="status"><b>✓ Your ' + (isDaysPoll() ? 'answer is' : 'times are') + ' in.</b></div>' +
+    '<div class="card"><h2>Step 3 of 3: Send the guest link</h2>' +
+      '<div class="hint" style="margin-bottom:8px">Send it to everyone you\'re inviting, by email, text or WhatsApp. They\'ll mark their times inside your window.</div>' +
+      '<div class="link"><code>' + esc(share) + '</code><button class="btn" type="button" id="cp1">Copy</button></div></div>' +
+    '<div class="card"><h2>🔒 Your private link: don\'t send</h2>' +
+      '<div class="hint" style="margin-bottom:8px">It\'s in your email too. Open it later to see where everyone overlaps and pick the ' + (isDaysPoll() ? 'dates' : 'time') + '.</div>' +
+      '<div class="link"><code>' + esc(priv) + '</code><button class="btn small ghost" type="button" id="cp2">Copy</button></div></div>' +
+    '<button class="btn wide" type="button" id="goPoll">Go to my poll</button>';
   $('cp1').onclick = e => copyText(e.target, share);
-  $('cp2').onclick = e => copyText(e.target, admin);
-  $('goPoll').onclick = () => openPoll(r.id, r.admin);
+  $('cp2').onclick = e => copyText(e.target, priv);
+  $('goPoll').onclick = () => { S.setup = null; S.tab = 'group'; openPoll(id, admin); };
+  window.scrollTo(0, 0); focusTitle(); announce('Your times are in. Step 3: send the guest link.');
 }
 
 // ===================== A poll =====================
@@ -538,7 +549,8 @@ function openPoll(id, admin) {
   call('getPoll', [id, S.admin, S.me && S.me.email], p => {
     if (!p) { $('app').innerHTML = '<div class="center">We couldn\'t find this poll. Check the link and try again.</div>'; return; }
     loadPoll(p);
-    if (S.p.final || S.p.status === 'closed' || (S.saved && !S.dirty)) S.tab = 'group';
+    if (S.setup && S.setup.id === id) S.tab = 'mine';
+    else if (S.p.final || S.p.status === 'closed' || (S.saved && !S.dirty)) S.tab = 'group';
     renderPoll(); focusTitle(); announce('Poll opened: ' + p.title);
   }, msg => { $('app').innerHTML = '<div class="center">' + esc(msg) + '</div>'; });
 }
@@ -558,11 +570,22 @@ function isDaysPoll() { return S.p && S.p.kind === 'days'; }
 function renderPoll() {
   const p = S.p;
   let h = '';
+  if (S.setup && S.setup.id === p.id) {
+    h += '<div class="card note"><b>Step 2 of 3: Mark your own times.</b> ' + (isDaysPoll()
+      ? 'Tap every date option <i>you</i> can make, then tap <b>Submit my answer</b> at the bottom.'
+      : 'Tap every half hour <i>you</i> are free inside your window, then tap <b>Submit my times</b> at the bottom. Use the date tabs to switch days.') +
+      ' You\'re in the poll like everyone else.</div>';
+    if (!isDays()) h += '<div class="hint zone" style="margin:0 0 4px">Times shown in <select id="vz" aria-label="Show times in this time zone">' + zoneOptions(VTZ) + '</select></div>';
+    $('app').innerHTML = h + '<div id="pane"></div>';
+    if ($('vz')) $('vz').onchange = () => { VTZ = $('vz').value; store.set('mkp-tz', VTZ); renderPoll(); };
+    renderMine(); updateFoot();
+    return;
+  }
   // One plain line on what this is, for guests and organizers alike. People expected to "book" a time.
   const what = isDaysPoll() ? 'dates' : 'time';
   h += '<div class="card" style="padding:10px 14px"><b>📅 How this works:</b> ' + (p.isAdmin
-    ? 'guests tap the ' + (what === 'dates' ? 'dates they can make' : 'times they\'re free') + ' and send them. You see where everyone overlaps and pick the ' + what + '.'
-    : 'tap the ' + (what === 'dates' ? 'dates you can make' : 'times you\'re free') + ' and send them. ' + esc(p.organizer) + ' sees everyone\'s answers and picks the ' + what + ' that works best. Nothing is booked until then.') + '</div>';
+    ? 'guests tap the ' + (what === 'dates' ? 'dates they can make' : 'times they\'re free') + ' and submit them. You see where everyone overlaps and pick the ' + what + '.'
+    : 'tap the ' + (what === 'dates' ? 'dates you can make' : 'times you\'re free') + ' and submit them. ' + esc(p.organizer) + ' sees everyone\'s answers and picks the ' + what + ' that works best. Nothing is booked until then.') + '</div>';
   // Organizer view: say so plainly, and hand over the guest link right here.
   // Organizer tools live at the top so they're easy to find: guest link, pick the time, close the poll.
   if (p.isAdmin) h += '<div class="card note"><h2 style="margin-bottom:6px">🔒 Organizer tools</h2>' +
@@ -574,8 +597,8 @@ function renderPoll() {
     '<div class="hint" style="margin-top:6px">' + (p.status === 'closed' ? 'The poll is closed: answers can\'t change. Reopen it anytime.' : 'Closing stops new answers. You can reopen it anytime.') + '</div>' +
     '<div class="err" id="aErr" role="alert"></div></div>';
   if (S.justSaved) h += '<div class="card note" role="status">' + (p.isAdmin
-    ? '<b>✓ Sent.</b> Your answer is in. Pick the ' + (isDaysPoll() ? 'dates' : 'time') + ' below when you\'re ready.'
-    : '<b>✓ Sent. You\'re done!</b> You can close this page. ' + esc(p.organizer) + ' will let you know the final ' + (isDaysPoll() ? 'dates' : 'time') +
+    ? '<b>✓ Submitted.</b> Your answer is in. Pick the ' + (isDaysPoll() ? 'dates' : 'time') + ' below when you\'re ready.'
+    : '<b>✓ Submitted. You\'re done!</b> You can close this page. ' + esc(p.organizer) + ' will let you know the final ' + (isDaysPoll() ? 'dates' : 'time') +
       '. To change your answer, open the same link again.' +
       (S.me && S.me.email ? '<div style="margin-top:6px">📧 We emailed a confirmation to <b>' + esc(S.me.email) + '</b> (check spam if you don\'t see it).</div>' : '') +
       '<div style="margin-top:6px">Want to set up your own poll? <a href="' + esc(APP_URL) + '" class="tap">Start one here</a></div>') + '</div>';
@@ -648,8 +671,8 @@ function renderMine() {
   const done3 = p.isAdmin ? 'Then use the <b>Group</b> tab to pick the ' + (isDays() ? 'dates' : 'time') + '.'
     : 'That\'s it. You\'re done! ' + esc(p.organizer) + ' will let you know the final ' + (isDays() ? 'dates' : 'time') + '.';
   const steps = isDays()
-    ? '<b>1.</b> Tap every option you can make.<br><b>2.</b> Tap <b>Send my answer</b> at the bottom.<br><b>3.</b> ' + done3
-    : '<b>1.</b> Tap every half hour you\'re free. Use the date tabs to switch days.<br><b>2.</b> Tap <b>Send my times</b> at the bottom.<br><b>3.</b> ' + done3;
+    ? '<b>1.</b> Tap every option you can make.<br><b>2.</b> Tap <b>Submit my answer</b> at the bottom.<br><b>3.</b> ' + done3
+    : '<b>1.</b> Tap every half hour you\'re free. Use the date tabs to switch days.<br><b>2.</b> Tap <b>Submit my times</b> at the bottom.<br><b>3.</b> ' + done3;
   let body = '';
   if (isDays()) {
     body = '<div class="rows" id="rows">' + p.days.map((d, i) => {
@@ -673,13 +696,13 @@ function renderMine() {
       '<div class="rows" id="rows">' + rows + '</div>';
   }
   pane.innerHTML =
-    (locked ? '' : '<div class="card" style="padding:10px 14px">' + steps + '</div>') +
-    '<div class="hint" style="margin-bottom:8px">Answering as <b>' + esc(S.me.name) + '</b> · <a href="#" class="tap" id="notMe">not you?</a></div>' +
+    (locked || S.setup ? '' : '<div class="card" style="padding:10px 14px">' + steps + '</div>') +
+    '<div class="hint" style="margin-bottom:8px">Answering as <b>' + esc(S.me.name) + '</b>' + (S.setup ? '' : ' · <a href="#" class="tap" id="notMe">not you?</a>') + '</div>' +
     body +
     (locked ? '' : '<button class="btn wide" type="button" id="saveBottom" style="margin-top:12px"></button>' +
       '<div class="hint" id="saveHint" style="margin-top:6px;text-align:center"></div>');
   if (!isDays()) bindDayTabs(renderMine);
-  $('notMe').onclick = e => { e.preventDefault(); S.me = null; S.dirty = false; S.mine = null; store.set('mkp-me', null); openPoll(S.id, S.admin); };
+  if ($('notMe')) $('notMe').onclick = e => { e.preventDefault(); S.me = null; S.dirty = false; S.mine = null; store.set('mkp-me', null); openPoll(S.id, S.admin); };
   if (locked) return;
   $('saveBottom').onclick = saveTimes; updateFoot();
   if (!isDays()) {
@@ -750,21 +773,23 @@ function renderWho() {
 function updateFoot() {
   const show = S.tab === 'mine' && S.me && S.p && S.p.status !== 'closed' && (S.dirty || S.saving);
   $('foot').style.display = show ? 'block' : 'none';
-  $('footMsg').textContent = S.saving ? 'Sending…' : 'Not sent yet. Tap the button to send.';
-  $('saveBtn').textContent = S.saving ? 'Sending…' : (isDays() ? 'Send my answer' : 'Send my times');
+  $('footMsg').textContent = S.saving ? 'Submitting…' : 'Not submitted yet. Tap the button to submit.';
+  $('saveBtn').textContent = S.saving ? 'Submitting…' : (isDays() ? 'Submit my answer' : 'Submit my times');
   $('saveBtn').disabled = S.saving; $('saveBtn').classList.toggle('working', !!S.saving);
   const b = $('saveBottom'), hint = $('saveHint');
   if (b) {
     const done = S.saved && !S.dirty && !S.saving;
-    b.textContent = S.saving ? 'Sending…' : done ? '✓ Sent' : (isDays() ? 'Send my answer' : 'Send my times');
+    b.textContent = S.saving ? 'Submitting…' : done ? '✓ Submitted' : (isDays() ? 'Submit my answer' : 'Submit my times');
     b.disabled = S.saving || done; b.classList.toggle('working', !!S.saving);
-    hint.className = 'hint'; hint.textContent = done ? 'Sent. You\'re done! Change anything above and send again to update it.' : '';
+    hint.className = 'hint'; hint.textContent = done ? 'Submitted. You\'re done! Change anything above and submit again to update it.' : '';
   }
 }
 function saveTimes() {
   S.saving = true; updateFoot();
   call('saveResponse', [S.id, S.me.name, S.me.email, S.mine.join(''), S.admin], p => {
-    S.saving = false; S.dirty = false; loadPoll(p); S.tab = 'group'; S.justSaved = true; renderPoll(); announce('Sent. You are done.');
+    S.saving = false; S.dirty = false; loadPoll(p);
+    if (S.setup && S.setup.id === p.id) { showSetupDone(); return; }      // organizer setting up: on to step 3
+    S.tab = 'group'; S.justSaved = true; renderPoll(); announce('Submitted. You are done.');
     window.scrollTo(0, 0);
   }, msg => { S.saving = false; updateFoot(); $('footMsg').textContent = msg;
     const h = $('saveHint'); if (h) { h.className = 'err'; h.textContent = msg; } });
@@ -946,13 +971,13 @@ function showMsg(msg) {
 // ===================== How to use this =====================
 // Plain steps for both jobs. Whoever is looking at a guest link sees "answering" first.
 const HOW = {
-  start: ['Give your meeting a name and pick the days and hours. For a training, tap the first day of each date option.',
-          'Tap <b>Create poll</b>. Send the <b>guest link</b> to everyone (keep your private link to yourself).',
-          'Everyone taps the times or dates that work for them, then taps <b>Send</b>.',
-          'Open your private link. See where everyone overlaps, pick the time, then tap <b>Copy</b> to send it out.'],
+  start: ['<b>Set the window:</b> the days and hours you <i>could</i> meet. Make it wide. (For a training, tap the first day of each date option.)',
+          'Tap <b>Next: mark my times</b>. Mark the times that work for <i>you</i>, then tap <b>Submit</b>. You\'re in the poll like everyone else.',
+          'Now you get the <b>guest link</b>. Send it to everyone; they mark their times inside your window.',
+          'Open your private link (it\'s in your email). See where everyone overlaps, pick the time, then tap <b>Copy</b> to send it out.'],
   answer: ['Type your name and email (only the organizer sees your email; you\'ll get a confirmation there).',
            'Tap every time or date that works for you. Use the date tabs to switch days.',
-           'Tap <b>Send</b> at the bottom.',
+           'Tap <b>Submit</b> at the bottom.',
            'That\'s it, you\'re done. The organizer picks the time and lets everyone know.']
 };
 function drawHow() {
